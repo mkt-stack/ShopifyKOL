@@ -108,6 +108,7 @@ function Extension() {
             method: 'GET',
             headers: {
               Accept: 'application/json',
+              Authorization: `Bearer ${await shopify.sessionToken.get()}`,
             },
           },
         );
@@ -166,6 +167,7 @@ function Extension() {
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          Authorization: `Bearer ${await shopify.sessionToken.get()}`,
         },
         body: JSON.stringify({
           shop,

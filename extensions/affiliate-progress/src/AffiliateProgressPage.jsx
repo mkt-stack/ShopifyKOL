@@ -116,7 +116,7 @@ function AffiliateProgressPage() {
 
         const response = await fetch(`${APP_URL}/api/affiliate-progress?${params}`, {
           method: 'GET',
-          headers: {Accept: 'application/json'},
+          headers: {Accept: 'application/json', Authorization: `Bearer ${await shopify.sessionToken.get()}`},
         });
         const result = await response.json();
 

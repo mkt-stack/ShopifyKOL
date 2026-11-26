@@ -11,18 +11,18 @@ import {
   checkTikTokHandleOwnership,
 } from "../lib/tiktok-submission.server";
 import { getShopSettings } from "../lib/shop-settings.server";
+import {
+  authenticateCustomer,
+  loadOwnOrder,
+  NOT_SIGNED_IN,
+  NOT_YOUR_ORDER,
+} from "../lib/customer-auth.server";
 
 const MAX_LINKS_PER_ORDER = 10;
 
 function jsonResponse(data, init = {}) {
   const headers = new Headers(init.headers || {});
   headers.set("Content-Type", "application/json");
-  headers.set("Access-Control-Allow-Origin", "*");
-  headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  headers.set(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Accept, Authorization",
-  );
 
   return new Response(JSON.stringify(data), {
     ...init,
@@ -169,30 +169,31 @@ async function resolveTikTokVideoInfo(inputUrl) {
   }
 }
 
+// GET and POST /api/tiktok-links, called by the order-status block and the
+// order action modal (extensions/tiktok-order-links) with their session
+// token. The shop and customer come from the token; the order must belong to
+// that customer. Names and emails are read from the order, never the client.
 async function handleRequest(request) {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers":
-          "Content-Type, Accept, Authorization",
-      },
-    });
-  }
+  const { shop, customerGid, cors } = await authenticateCustomer(request);
+  if (!customerGid) return cors(jsonResponse(NOT_SIGNED_IN, { status: 401 }));
+  return cors(await handleAuthenticated(request, { shop, customerGid }));
+}
 
+async function handleAuthenticated(request, { shop, customerGid }) {
   if (request.method === "GET") {
     try {
       const url = new URL(request.url);
-      const shop = url.searchParams.get("shop");
       const orderId = url.searchParams.get("orderId");
 
-      if (!shop || !orderId) {
+      if (!orderId) {
         return jsonResponse(
-          { ok: false, error: "Missing shop or orderId" },
+          { ok: false, error: "Missing orderId" },
           { status: 400 },
         );
+      }
+
+      if (!(await loadOwnOrder(shop, customerGid, orderId))) {
+        return jsonResponse(NOT_YOUR_ORDER, { status: 404 });
       }
 
       // customer-facing pages show only successful historical submissions
@@ -229,31 +230,34 @@ async function handleRequest(request) {
   if (request.method === "POST") {
     try {
       const body = await request.json();
-      console.log("POST /api/tiktok-links body =", body);
 
-      const shop = typeof body?.shop === "string" ? body.shop : "";
       const orderId = typeof body?.orderId === "string" ? body.orderId : "";
-      const orderName =
-        typeof body?.orderName === "string" && body.orderName.trim()
-          ? body.orderName.trim()
-          : null;
-      const customerName =
-        typeof body?.customerName === "string" && body.customerName.trim()
-          ? body.customerName.trim()
-          : null;
-      const customerEmail =
-        typeof body?.customerEmail === "string" && body.customerEmail.trim()
-          ? body.customerEmail.trim()
-          : null;
       const rawUrl = typeof body?.url === "string" ? body.url : "";
       const cleanUrl = rawUrl.trim();
 
-      if (!shop || !orderId || !cleanUrl) {
+      if (!orderId || !cleanUrl) {
         return jsonResponse(
           { ok: false, error: "ข้อมูลไม่ครบ กรุณาลองใหม่อีกครั้ง" },
           { status: 400 },
         );
       }
+
+      // The order must belong to the signed-in customer. Its name and the
+      // customer's name and email are taken from the order itself.
+      const own = await loadOwnOrder(shop, customerGid, orderId);
+      if (!own) {
+        return jsonResponse(NOT_YOUR_ORDER, { status: 404 });
+      }
+      let orderAdmin = own.admin;
+      let orderData = own.order;
+      const orderName = orderData.name || null;
+      const customerName =
+        orderData.customer?.displayName ||
+        [orderData.customer?.firstName, orderData.customer?.lastName]
+          .filter(Boolean)
+          .join(" ") ||
+        null;
+      const customerEmail = orderData.customer?.email || orderData.email || null;
 
       const platform = detectSubmissionPlatform(cleanUrl);
 
@@ -369,9 +373,6 @@ async function handleRequest(request) {
       // checkout contact email, or its linked Shopify customer) rather than
       // trusting the client, since that's always present for a completed
       // order even for guest checkouts.
-      let orderAdmin = null;
-      let orderData = null;
-
       if (shopSettings.dailyLimitEnabled) {
         let dailyLimitEmail = null;
         try {
@@ -665,11 +666,7 @@ async function handleRequest(request) {
     } catch (error) {
       console.error("POST /api/tiktok-links failed:", error);
       return jsonResponse(
-        {
-          ok: false,
-          error: "บันทึกลิงก์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
-          details: String(error),
-        },
+        { ok: false, error: "บันทึกลิงก์ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" },
         { status: 500 },
       );
     }

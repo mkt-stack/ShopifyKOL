@@ -90,7 +90,7 @@ function AffiliateProfileBlock() {
 
         const response = await fetch(`${APP_URL}/api/affiliate-profile?${params}`, {
           method: 'GET',
-          headers: {Accept: 'application/json'},
+          headers: {Accept: 'application/json', Authorization: `Bearer ${await shopify.sessionToken.get()}`},
         });
         const result = await response.json();
 
@@ -125,6 +125,7 @@ function AffiliateProfileBlock() {
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          Authorization: `Bearer ${await shopify.sessionToken.get()}`,
         },
         body: JSON.stringify({shop, customerId, ...body}),
       });

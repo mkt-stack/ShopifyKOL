@@ -5,26 +5,7 @@ import {
   addArmHandle,
   isValidHandleType,
 } from "../lib/arm-client.server";
-
-function toCustomerGid(customerId) {
-  if (typeof customerId === "string" && customerId.startsWith("gid://")) {
-    return customerId;
-  }
-  return `gid://shopify/Customer/${customerId}`;
-}
-
-function jsonResponse(data, init = {}) {
-  const headers = new Headers(init.headers || {});
-  headers.set("Content-Type", "application/json");
-  headers.set("Access-Control-Allow-Origin", "*");
-  headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  headers.set(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Accept, Authorization",
-  );
-
-  return new Response(JSON.stringify(data), { ...init, headers });
-}
+import { authenticateCustomer, NOT_SIGNED_IN } from "../lib/customer-auth.server";
 
 const CUSTOMER_FIELDS = `
   id
@@ -43,36 +24,13 @@ async function getCustomerById(admin, customerId) {
     query GetCustomerProfile($id: ID!) {
       customer(id: $id) { ${CUSTOMER_FIELDS} }
     }`,
-    { variables: { id: toCustomerGid(customerId) } },
+    { variables: { id: customerId } },
   );
   const json = await resp.json();
   if (json.errors?.length) {
     throw new Error(`Customer query failed: ${JSON.stringify(json.errors)}`);
   }
   return json?.data?.customer || null;
-}
-
-async function getCustomerByEmail(admin, email) {
-  const resp = await admin.graphql(
-    `#graphql
-    query FindCustomerByEmail($query: String!) {
-      customers(first: 1, query: $query) {
-        nodes { ${CUSTOMER_FIELDS} }
-      }
-    }`,
-    { variables: { query: `email:${email}` } },
-  );
-  const json = await resp.json();
-  if (json.errors?.length) {
-    throw new Error(`Customer search failed: ${JSON.stringify(json.errors)}`);
-  }
-  return json?.data?.customers?.nodes?.[0] || null;
-}
-
-async function resolveCustomer(admin, { customerId, customerEmail }) {
-  if (customerId) return getCustomerById(admin, customerId);
-  if (customerEmail) return getCustomerByEmail(admin, customerEmail);
-  return null;
 }
 
 async function setCustomerMetafields(admin, customer, { gender, dob }) {
@@ -154,25 +112,17 @@ function buildProfileResponse(customer, armProfile) {
   };
 }
 
-async function handleGet(request) {
-  const url = new URL(request.url);
-  const shop = url.searchParams.get("shop");
-  const customerId = url.searchParams.get("customerId");
-  const customerEmail = url.searchParams.get("customerEmail");
-
-  if (!shop || (!customerId && !customerEmail)) {
-    return jsonResponse(
-      { ok: false, error: "Missing shop or customer identifier" },
-      { status: 400 },
-    );
-  }
-
+// GET and POST /api/affiliate-profile, called by the profile block
+// (extensions/tiktok-order-links/src/AffiliateProfileBlock.jsx) with its
+// session token. The customer is the token's `sub`; any shop, customerId or
+// customerEmail sent by the browser is ignored.
+async function handleGet({ shop, customerGid, json }) {
   try {
     const admin = await getAdminClient(shop);
-    const customer = await resolveCustomer(admin, { customerId, customerEmail });
+    const customer = await getCustomerById(admin, customerGid);
 
     if (!customer) {
-      return jsonResponse({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, { status: 404 });
+      return json({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, 404);
     }
 
     const armProfile = await fetchArmProfile({
@@ -180,34 +130,21 @@ async function handleGet(request) {
       email: customer.email,
     });
 
-    return jsonResponse(buildProfileResponse(customer, armProfile));
+    return json(buildProfileResponse(customer, armProfile));
   } catch (error) {
     console.error("GET /api/affiliate-profile failed:", error);
-    return jsonResponse(
-      { ok: false, error: "โหลดข้อมูลโปรไฟล์ไม่สำเร็จ" },
-      { status: 500 },
-    );
+    return json({ ok: false, error: "โหลดข้อมูลโปรไฟล์ไม่สำเร็จ" }, 500);
   }
 }
 
-async function handlePost(request) {
+async function handlePost(request, { shop, customerGid, json }) {
   try {
     const body = await request.json();
-    const shop = typeof body?.shop === "string" ? body.shop : "";
-    const customerId = typeof body?.customerId === "string" ? body.customerId : "";
-
-    if (!shop || !customerId) {
-      return jsonResponse(
-        { ok: false, error: "ข้อมูลไม่ครบ กรุณาลองใหม่อีกครั้ง" },
-        { status: 400 },
-      );
-    }
-
     const admin = await getAdminClient(shop);
-    const customer = await resolveCustomer(admin, { customerId });
+    const customer = await getCustomerById(admin, customerGid);
 
     if (!customer) {
-      return jsonResponse({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, { status: 404 });
+      return json({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, 404);
     }
 
     // Reject any attempt to write ARM-computed fields directly — they only
@@ -219,25 +156,18 @@ async function handlePost(request) {
       await setCustomerMetafields(admin, customer, { gender, dob });
     }
 
-    let handleResult = null;
     if (body?.addHandle && typeof body.addHandle === "object") {
       const { type, value } = body.addHandle;
       if (!isValidHandleType(type) || typeof value !== "string" || !value.trim()) {
-        return jsonResponse(
-          { ok: false, error: "ข้อมูลบัญชีที่ต้องการเพิ่มไม่ถูกต้อง" },
-          { status: 400 },
-        );
+        return json({ ok: false, error: "ข้อมูลบัญชีที่ต้องการเพิ่มไม่ถูกต้อง" }, 400);
       }
-      handleResult = await addArmHandle({
+      const handleResult = await addArmHandle({
         lineUid: customer.lineUid?.value,
         handleType: type,
         handleValue: value.trim(),
       });
       if (!handleResult.ok) {
-        return jsonResponse(
-          { ok: false, error: handleResult.message || "เพิ่มบัญชีไม่สำเร็จ" },
-          { status: 409 },
-        );
+        return json({ ok: false, error: handleResult.message || "เพิ่มบัญชีไม่สำเร็จ" }, 409);
       }
     }
 
@@ -248,32 +178,21 @@ async function handlePost(request) {
       email: refreshedCustomer.email,
     });
 
-    return jsonResponse(buildProfileResponse(refreshedCustomer, armProfile));
+    return json(buildProfileResponse(refreshedCustomer, armProfile));
   } catch (error) {
     console.error("POST /api/affiliate-profile failed:", error);
-    return jsonResponse(
-      { ok: false, error: "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง", details: String(error) },
-      { status: 500 },
-    );
+    return json({ ok: false, error: "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง" }, 500);
   }
 }
 
 async function handleRequest(request) {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
-      },
-    });
-  }
+  const auth = await authenticateCustomer(request);
+  if (!auth.customerGid) return auth.json(NOT_SIGNED_IN, 401);
 
-  if (request.method === "GET") return handleGet(request);
-  if (request.method === "POST") return handlePost(request);
+  if (request.method === "GET") return handleGet(auth);
+  if (request.method === "POST") return handlePost(request, auth);
 
-  return jsonResponse({ ok: false, error: "Method not allowed" }, { status: 405 });
+  return auth.json({ ok: false, error: "Method not allowed" }, 405);
 }
 
 export async function loader({ request }) {

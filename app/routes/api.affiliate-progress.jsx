@@ -1,60 +1,24 @@
 import db from "../db.server";
 import { getAdminClient } from "../lib/tiktok-submission.server";
+import { authenticateCustomer, NOT_SIGNED_IN } from "../lib/customer-auth.server";
 
-function toCustomerGid(customerId) {
-  if (typeof customerId === "string" && customerId.startsWith("gid://")) {
-    return customerId;
-  }
-  return `gid://shopify/Customer/${customerId}`;
-}
-
-function jsonResponse(data, init = {}) {
-  const headers = new Headers(init.headers || {});
-  headers.set("Content-Type", "application/json");
-  headers.set("Access-Control-Allow-Origin", "*");
-  headers.set("Access-Control-Allow-Methods", "GET, OPTIONS");
-  headers.set(
-    "Access-Control-Allow-Headers",
-    "Content-Type, Accept, Authorization",
-  );
-
-  return new Response(JSON.stringify(data), { ...init, headers });
-}
-
-// Always resolves both id and email — our own DB (TikTokUrl) is keyed by
-// email, not Shopify customer id, so the caller needs both regardless of
-// which identifier the extension happened to send.
-async function resolveCustomer(admin, { customerId, customerEmail }) {
-  if (customerId) {
-    const resp = await admin.graphql(
-      `#graphql
-      query GetCustomerEmail($id: ID!) {
-        customer(id: $id) { id email }
-      }`,
-      { variables: { id: toCustomerGid(customerId) } },
-    );
-    const json = await resp.json();
-    const customer = json?.data?.customer;
-    return customer ? { id: customer.id, email: customer.email } : null;
-  }
-
+async function getCustomer(admin, customerGid) {
   const resp = await admin.graphql(
     `#graphql
-    query FindCustomerByEmail($query: String!) {
-      customers(first: 1, query: $query) { nodes { id email } }
+    query GetCustomerEmail($id: ID!) {
+      customer(id: $id) { id email }
     }`,
-    { variables: { query: `email:${customerEmail}` } },
+    { variables: { id: customerGid } },
   );
   const json = await resp.json();
-  const customer = json?.data?.customers?.nodes?.[0];
+  const customer = json?.data?.customer;
   return customer ? { id: customer.id, email: customer.email } : null;
 }
 
 // Lifetime store credit "earned" = sum of every `credit`-type transaction,
 // not the current balance (confirmed with the user — spent credit still
-// counts as earned). Store credit access requires a scope this app doesn't
-// have yet as of writing this route; this degrades to null (not a thrown
-// error) so the rest of the page still renders once that's approved.
+// counts as earned). Degrades to null (not a thrown error) if the store
+// credit query fails, so the rest of the page still renders.
 async function getLifetimeStoreCredit(admin, customerGid) {
   const resp = await admin.graphql(
     `#graphql
@@ -180,25 +144,19 @@ async function getOrdersSummary(admin, customerGid) {
   return { totalValue, totalQuantity, pipeline };
 }
 
-async function handleGet(request) {
-  const url = new URL(request.url);
-  const shop = url.searchParams.get("shop");
-  const customerId = url.searchParams.get("customerId");
-  const customerEmail = url.searchParams.get("customerEmail");
-
-  if (!shop || (!customerId && !customerEmail)) {
-    return jsonResponse(
-      { ok: false, error: "Missing shop or customer identifier" },
-      { status: 400 },
-    );
-  }
+// GET /api/affiliate-progress, called by the Affiliate Progress page
+// (extensions/affiliate-progress) with its session token. The customer is
+// the token's `sub`; ids or emails in the URL are ignored.
+export async function loader({ request }) {
+  const { shop, customerGid, json } = await authenticateCustomer(request);
+  if (!customerGid) return json(NOT_SIGNED_IN, 401);
 
   try {
     const admin = await getAdminClient(shop);
-    const customer = await resolveCustomer(admin, { customerId, customerEmail });
+    const customer = await getCustomer(admin, customerGid);
 
     if (!customer) {
-      return jsonResponse({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, { status: 404 });
+      return json({ ok: false, error: "ไม่พบข้อมูลลูกค้า" }, 404);
     }
 
     const [storeCredit, ordersSummary, videosSubmitted] = await Promise.all([
@@ -216,7 +174,7 @@ async function handleGet(request) {
       }),
     ]);
 
-    return jsonResponse({
+    return json({
       ok: true,
       totalCreditEarned: storeCredit, // { [currencyCode]: amount } or null if unavailable
       totalSampleValue: ordersSummary.totalValue,
@@ -226,24 +184,6 @@ async function handleGet(request) {
     });
   } catch (error) {
     console.error("GET /api/affiliate-progress failed:", error);
-    return jsonResponse(
-      { ok: false, error: "โหลดข้อมูลความคืบหน้าไม่สำเร็จ" },
-      { status: 500 },
-    );
+    return json({ ok: false, error: "โหลดข้อมูลความคืบหน้าไม่สำเร็จ" }, 500);
   }
-}
-
-export async function loader({ request }) {
-  if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
-      },
-    });
-  }
-
-  return handleGet(request);
 }

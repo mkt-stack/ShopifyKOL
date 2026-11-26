@@ -120,6 +120,7 @@ function OrderActionModal() {
             method: 'GET',
             headers: {
               Accept: 'application/json',
+              Authorization: `Bearer ${await shopify.sessionToken.get()}`,
             },
           },
         );
@@ -180,6 +181,7 @@ function OrderActionModal() {
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
+          Authorization: `Bearer ${await shopify.sessionToken.get()}`,
         },
         body: JSON.stringify({
           shop,
