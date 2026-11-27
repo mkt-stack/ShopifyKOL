@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { authenticate } from "../shopify.server";
 import { getAdminClient, getOrderData } from "./tiktok-submission.server";
 
@@ -34,18 +35,38 @@ export const NOT_YOUR_ORDER = {
   error: "ไม่พบออเดอร์นี้ในบัญชีของคุณ",
 };
 
-// Loads the order and confirms it belongs to the signed-in customer.
-// Returns { admin, order } or null when the order isn't theirs (or has no
-// customer, e.g. a guest checkout).
-export async function loadOwnOrder(shop, customerGid, orderId) {
+const sameText = (a, b) => {
+  const x = Buffer.from(String(a || "").trim().toUpperCase());
+  const y = Buffer.from(String(b || "").trim().toUpperCase());
+  return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y);
+};
+
+// Loads the order and confirms the viewer may act on it. Two ways in:
+//   - signed in (the token has `sub`): the order must belong to that customer;
+//   - opened from an order link without signing in (Shopify's
+//     "pre-authenticated" order status page, e.g. the personalised link sent
+//     in LINE): the request must carry the order's confirmation number, a
+//     random code shown on that order's page. Having the link is what proves
+//     access, the same rule Shopify applies to the page itself, and it only
+//     ever opens that one order.
+// Returns { admin, order, via: "account" | "order_link" } or null.
+export async function loadViewableOrder(shop, customerGid, orderId, confirmationNumber) {
   const admin = await getAdminClient(shop);
   let order = null;
   try {
     order = await getOrderData(admin, orderId);
   } catch (error) {
-    console.error("Order ownership check: lookup failed:", error);
+    console.error("Order access check: lookup failed:", error);
     return null;
   }
-  if (!order?.customer?.id || order.customer.id !== customerGid) return null;
-  return { admin, order };
+  if (!order) return null;
+  if (customerGid) {
+    return order.customer?.id && order.customer.id === customerGid
+      ? { admin, order, via: "account" }
+      : null;
+  }
+  // Orders from before 2024 may have no confirmation number: those need sign-in.
+  return sameText(confirmationNumber, order.confirmationNumber)
+    ? { admin, order, via: "order_link" }
+    : null;
 }

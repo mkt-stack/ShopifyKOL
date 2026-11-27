@@ -13,7 +13,7 @@ import {
 import { getShopSettings } from "../lib/shop-settings.server";
 import {
   authenticateCustomer,
-  loadOwnOrder,
+  loadViewableOrder,
   NOT_SIGNED_IN,
   NOT_YOUR_ORDER,
 } from "../lib/customer-auth.server";
@@ -171,12 +171,20 @@ async function resolveTikTokVideoInfo(inputUrl) {
 
 // GET and POST /api/tiktok-links, called by the order-status block and the
 // order action modal (extensions/tiktok-order-links) with their session
-// token. The shop and customer come from the token; the order must belong to
-// that customer. Names and emails are read from the order, never the client.
+// token. The shop comes from the token. A signed-in customer may act only on
+// their own orders; without sign-in (the order link sent in LINE opens the
+// order page pre-authenticated) the request must carry that order's
+// confirmation number. Names and emails are read from the order, never the
+// client.
 async function handleRequest(request) {
   const { shop, customerGid, cors } = await authenticateCustomer(request);
-  if (!customerGid) return cors(jsonResponse(NOT_SIGNED_IN, { status: 401 }));
   return cors(await handleAuthenticated(request, { shop, customerGid }));
+}
+
+function noAccess(customerGid, confirmationNumber) {
+  return !customerGid && !confirmationNumber
+    ? jsonResponse(NOT_SIGNED_IN, { status: 401 })
+    : jsonResponse(NOT_YOUR_ORDER, { status: 404 });
 }
 
 async function handleAuthenticated(request, { shop, customerGid }) {
@@ -192,8 +200,9 @@ async function handleAuthenticated(request, { shop, customerGid }) {
         );
       }
 
-      if (!(await loadOwnOrder(shop, customerGid, orderId))) {
-        return jsonResponse(NOT_YOUR_ORDER, { status: 404 });
+      const confirmationNumber = url.searchParams.get("confirmationNumber");
+      if (!(await loadViewableOrder(shop, customerGid, orderId, confirmationNumber))) {
+        return noAccess(customerGid, confirmationNumber);
       }
 
       // customer-facing pages show only successful historical submissions
@@ -244,10 +253,13 @@ async function handleAuthenticated(request, { shop, customerGid }) {
 
       // The order must belong to the signed-in customer. Its name and the
       // customer's name and email are taken from the order itself.
-      const own = await loadOwnOrder(shop, customerGid, orderId);
+      const confirmationNumber =
+        typeof body?.confirmationNumber === "string" ? body.confirmationNumber : "";
+      const own = await loadViewableOrder(shop, customerGid, orderId, confirmationNumber);
       if (!own) {
-        return jsonResponse(NOT_YOUR_ORDER, { status: 404 });
+        return noAccess(customerGid, confirmationNumber);
       }
+      console.log("Link submission access:", { orderId, via: own.via });
       let orderAdmin = own.admin;
       let orderData = own.order;
       const orderName = orderData.name || null;

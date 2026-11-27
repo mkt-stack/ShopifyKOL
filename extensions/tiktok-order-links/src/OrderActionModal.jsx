@@ -89,6 +89,10 @@ function OrderActionModal() {
   // IMPORTANT: order action targets should use shopify.orderId
   const orderId = globalThis.shopify?.orderId || order?.id || '';
   const orderName = order?.name || '';
+  // Lets the server accept a submission from the order link without sign-in
+  // (pre-authenticated order page): the number proves the page was opened
+  // for this order.
+  const confirmationNumber = order?.confirmationNumber || '';
   const shop = getShopDomain();
 
   const customerEmail =
@@ -115,7 +119,7 @@ function OrderActionModal() {
         const response = await fetch(
           `${APP_URL}/api/tiktok-links?shop=${encodeURIComponent(
             shop,
-          )}&orderId=${encodeURIComponent(orderId)}`,
+          )}&orderId=${encodeURIComponent(orderId)}&confirmationNumber=${encodeURIComponent(confirmationNumber)}`,
           {
             method: 'GET',
             headers: {
@@ -186,6 +190,7 @@ function OrderActionModal() {
         body: JSON.stringify({
           shop,
           orderId,
+          confirmationNumber,
           orderName,
           customerName,
           customerEmail,

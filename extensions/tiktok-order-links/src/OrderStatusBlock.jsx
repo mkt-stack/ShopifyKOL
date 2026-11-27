@@ -82,6 +82,10 @@ function Extension() {
 
   const orderId = order?.id || '';
   const orderName = order?.name || '';
+  // Lets the server accept a submission from the order link without sign-in
+  // (pre-authenticated order page): the number proves the page was opened
+  // for this order.
+  const confirmationNumber = order?.confirmationNumber || '';
   const shop = getShopDomain();
 
   const customerEmail =
@@ -103,7 +107,7 @@ function Extension() {
         const response = await fetch(
           `${APP_URL}/api/tiktok-links?shop=${encodeURIComponent(
             shop,
-          )}&orderId=${encodeURIComponent(orderId)}`,
+          )}&orderId=${encodeURIComponent(orderId)}&confirmationNumber=${encodeURIComponent(confirmationNumber)}`,
           {
             method: 'GET',
             headers: {
@@ -172,6 +176,7 @@ function Extension() {
         body: JSON.stringify({
           shop,
           orderId,
+          confirmationNumber,
           orderName,
           customerName,
           customerEmail,

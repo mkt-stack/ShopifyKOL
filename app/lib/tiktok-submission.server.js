@@ -164,6 +164,7 @@ export async function getOrderData(admin, orderId) {
         id
         legacyResourceId
         name
+        confirmationNumber
         note
         email
         customer {
